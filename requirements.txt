@@ -1,4 +1,5 @@
-#torch>=2.0.0
-# Optional utilities
-#tqdm>=4.0.0
+torch>=2.0.0
+transformers>=4.30.0
+pyyaml>=6.0
 openai
+transformers
