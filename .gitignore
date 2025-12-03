@@ -1,2 +1,7 @@
 .venv/
 .cache_venv/
+.cache_hf/
+data/
+*.pt
+key.sh
+*.pyc
