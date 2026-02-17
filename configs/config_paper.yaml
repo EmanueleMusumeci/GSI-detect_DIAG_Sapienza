@@ -1,0 +1,46 @@
+# Optimized Single Encoder settings from Sapienza-DIAG Report
+model:
+  name: "roberta-base"
+  architecture_mode: "concatenation"
+  freeze_encoder: false
+  dropout: 0.3
+  encoder_hidden_size: null
+  shared_mlp:
+    enabled: true
+    hidden_sizes: [768]
+
+tasks:
+  classification:
+    enabled: true
+    hidden_dim: 768
+    use_class_weights: true
+  
+  regression:
+    enabled: true
+    output_dim: 1
+    hidden_dim: 512
+
+  toxicity:
+    enabled: false
+    output_dim: 1
+    hidden_dim: 128
+
+  sentiment:
+    enabled: false
+    num_classes: 3
+    hidden_dim: 128
+
+training:
+  batch_size: 2
+  learning_rate: 0.00002
+  num_epochs: 150
+  patience: 15
+  weight_decay: 0.01
+  max_length: 128
+  device: "cuda"  # Will fallback to CPU if needed
+  train_data: "/DATA/genderbr_/data/gsi-d_DEV-release/gsi-d_DEV.jsonl"
+  synthetic_data: "/tmp/test_augmented.jsonl"
+  synthetic_ratio: 0.5  # As used in the paper's final experiment
+  checkpoint_path: "checkpoints/paper_test/best_model.pt"
+
+comment_field: "llm_comment"

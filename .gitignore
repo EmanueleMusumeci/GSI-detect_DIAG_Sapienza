@@ -1,7 +1,37 @@
-.venv/
-.cache_venv/
-.cache_hf/
-data/
+# Result and Data Monitoring (Keep folders, ignore contents)
+results/*
+!results/.gitkeep
+figures/*
+!figures/.gitkeep
+
+# Model Checkpoints and Cache
+checkpoints/
 *.pt
+*.pth
+
+# Virtual Environment and Cache
+.venv/
+__pycache__/
+.cache/
+.cache_hf/
+.cache_venv/
+hf_cache/
+
+# Local configuration and keys
 key.sh
-*.pyc
+settings.yaml
+config.yaml
+config_test.yaml
+
+# Data (except small samples if any)
+data/gsi-d_DEV-release/
+data/gsi-d_TEST-release/
+data/test_data/
+gsi-d_TEST-release/
+data/*.jsonl
+!data/test_5_samples.jsonl
+
+# Test Artifacts
+tests/results/
+tests/*.yaml
+*.pdf

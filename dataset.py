@@ -81,7 +81,9 @@ class GenderStereotypeDataset(Dataset):
     
     def __init__(self, jsonl_path, tokenizer, max_length=128, 
                  return_annotations=False, return_metadata=False,
-                 architecture_mode="concatenation", comment_field="llm_comment"):
+                 architecture_mode="concatenation", comment_field="llm_comment",
+                 pos_vocab=None, srl_vocab=None, freeze_vocab=False,
+                 synthetic_jsonl_path=None, synthetic_ratio=0.0):
         self.tokenizer = tokenizer
         self.max_length = max_length
         self.return_annotations = return_annotations
@@ -104,13 +106,73 @@ class GenderStereotypeDataset(Dataset):
         # Reverse mapping: index -> string
         self.idx_to_category = {v: k for k, v in self.category_map.items()}
         
-        with open(jsonl_path, "r", encoding="utf-8") as f:
+        # Vocabularies for POS and SRL
+        if pos_vocab is not None:
+            self.pos_vocab = pos_vocab
+        else:
+            self.pos_vocab = {"<PAD>": 0, "<UNK>": 1}
+            
+        if srl_vocab is not None:
+            self.srl_vocab = srl_vocab
+        else:
+            self.srl_vocab = {"<PAD>": 0, "<UNK>": 1}
+        
+        self.freeze_vocab = freeze_vocab
+        
+        # Load Main Data
+        self.samples = self._load_jsonl(jsonl_path)
+        
+        # Load and Mix Synthetic Data if requested
+        if synthetic_jsonl_path and synthetic_ratio > 0:
+            synthetic_samples = self._load_jsonl(synthetic_jsonl_path)
+            
+            num_real = len(self.samples)
+            
+            if synthetic_ratio >= 1.0:
+                 raise ValueError("synthetic_ratio must be < 1.0")
+            
+            # Formula: num_syn = ratio * (num_real + num_syn) => num_syn = (ratio * num_real) / (1 - ratio)
+            num_syn_needed = int((synthetic_ratio * num_real) / (1.0 - synthetic_ratio))
+            
+            import random
+            if len(synthetic_samples) > 0:
+                # Sample with replacement to get enough samples
+                syn_selected = random.choices(synthetic_samples, k=num_syn_needed)
+                self.samples.extend(syn_selected)
+                # Shuffle the combined dataset
+                random.seed(42) 
+                random.shuffle(self.samples)
+            
+            print(f"Mixed Data: {num_real} real + {len(syn_selected)} synthetic ({synthetic_ratio*100:.1f}%) = {len(self.samples)} total.")
+
+        # Build vocab if present and not frozen (iterate over loaded samples)
+        if not self.freeze_vocab:
+            for sample in self.samples:
+                if "pos_tags" in sample:
+                    for tag in sample["pos_tags"]:
+                        if tag not in self.pos_vocab:
+                            self.pos_vocab[tag] = len(self.pos_vocab)
+                
+                if "srl_tags" in sample:
+                    for tag in sample["srl_tags"]:
+                        if tag not in self.srl_vocab:
+                            self.srl_vocab[tag] = len(self.srl_vocab)
+
+    def _load_jsonl(self, path):
+        data = []
+        with open(path, "r", encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
-                if not line:
+                if not line: continue
+                try:
+                    data.append(json.loads(line))
+                except json.JSONDecodeError:
                     continue
-                sample = json.loads(line)
-                self.samples.append(sample)
+        return data
+                            
+        print(f"Loaded {len(self.samples)} samples from {jsonl_path}.")
+        print(f"POS Vocab size: {len(self.pos_vocab)}")
+        print(f"SRL Vocab size: {len(self.srl_vocab)}")
     
     def __len__(self):
         return len(self.samples)
@@ -187,13 +249,64 @@ class GenderStereotypeDataset(Dataset):
         else:
             raise ValueError(f"Unknown architecture mode: {self.architecture_mode}")
         
-        # Parse category
-        category_str = sample.get("gs_category", "no").lower()
+        # Parse category (handle missing/empty for test sets)
+        category_str = sample.get("gs_category", "no").lower() if sample.get("gs_category") else "no"
         category_idx = self.category_map.get(category_str, -1)
         
-        # Parse score (handle string format)
-        score_str = sample.get("gs_value", "0")
-        score = float(score_str)
+        # Parse score (handle both string and numeric types)
+        raw_score_value = sample.get("gs_value", "0")
+        try:
+            if isinstance(raw_score_value, (int, float)):
+                score = float(raw_score_value)
+            else: # Assume it's a string or string-like
+                score = float(raw_score_value) if raw_score_value and str(raw_score_value).strip() else 0.0
+        except ValueError:
+            score = 0.0
+        
+        # Parse Toxicity Score (handle missing/empty)
+        toxicity_str = sample.get("toxicity_score", "0")
+        try:
+            toxicity_score = float(toxicity_str) if toxicity_str and str(toxicity_str).strip() else 0.0
+        except ValueError:
+            toxicity_score = 0.0
+        
+        # Parse POS and SRL tags
+        pos_tags = sample.get("pos_tags", [])
+        srl_tags = sample.get("srl_tags", [])
+        
+        # Convert tags to IDs
+        # We need to align with tokens. 
+        # The tokenizer produces subwords, but tags are word-level (Spacy).
+        # We need to align them. This is tricky without the original mapping.
+        # Simple heuristic: duplicate tags for subwords or just truncate/pad to max_length.
+        # Since we don't have the alignment here easily (unless we use is_split_into_words=True with pre-tokenized text),
+        # we will just use the tags as is and pad/truncate them independently, 
+        # OR we can try to align if we had the spacy tokens.
+        # sample["spacy_tokens"] exists.
+        
+        # Let's use the spacy tokens and tokenizer(is_split_into_words=True) to get alignment.
+        # But we already tokenized the text above.
+        # To avoid re-tokenizing differently, we should have used the pre-tokenized text.
+        # But `text_main` is raw text.
+        
+        # For simplicity in this implementation, we will just pad/truncate the tag sequences 
+        # to a fixed length (e.g. max_length) and let the model learn.
+        # Ideally, we should align.
+        
+        pos_ids = [self.pos_vocab.get(t, self.pos_vocab["<UNK>"]) for t in pos_tags]
+        srl_ids = [self.srl_vocab.get(t, self.srl_vocab["<UNK>"]) for t in srl_tags]
+        
+        # Pad/Truncate to max_length (or a reasonable length for tags)
+        # Note: These won't align 1:1 with input_ids if we don't handle subwords.
+        # But if we use a separate encoder (LSTM) for tags, it might be fine if we just embed them.
+        
+        def pad_truncate(seq, max_len, pad_val=0):
+            if len(seq) > max_len:
+                return seq[:max_len]
+            return seq + [pad_val] * (max_len - len(seq))
+            
+        pos_ids = torch.tensor(pad_truncate(pos_ids, self.max_length, 0))
+        srl_ids = torch.tensor(pad_truncate(srl_ids, self.max_length, 0))
         
         # Build output dictionary
         output = {
@@ -203,6 +316,9 @@ class GenderStereotypeDataset(Dataset):
             "attention_mask_comment": attention_mask_comment,
             "category": category_idx,
             "score": score,
+            "toxicity_score": toxicity_score,
+            "pos_ids": pos_ids,
+            "srl_ids": srl_ids,
             "text_context": text_context  # Always include context field
         }
         
@@ -313,10 +429,20 @@ class GenderStereotypeDataset(Dataset):
                 n_group = len(group_indices)
                 n_train = int(n_group * train_ratio)
                 n_val = int(n_group * val_ratio)
+                n_test = int(n_group * test_ratio)
+                
+                # If test_ratio is 0, assign all remaining samples to training
+                # Otherwise, assign remaining to test
+                if test_ratio < 0.001:  # effectively 0
+                    n_train = n_group - n_val  # Give remainder to training
+                    n_test = 0
+                else:
+                    # Normal case: test gets remainder
+                    pass
                 
                 train_indices.extend(group_indices[:n_train])
                 val_indices.extend(group_indices[n_train:n_train + n_val])
-                test_indices.extend(group_indices[n_train + n_val:])
+                test_indices.extend(group_indices[n_train + n_val:n_train + n_val + n_test])
             
             # Shuffle the combined indices
             np.random.shuffle(train_indices)
@@ -337,9 +463,9 @@ class GenderStereotypeDataset(Dataset):
         test_dataset = Subset(self, test_indices.tolist() if isinstance(test_indices, np.ndarray) else test_indices)
         
         total = len(self.samples)
-        p_train = len(train_dataset) / total * 100
-        p_val = len(val_dataset) / total * 100
-        p_test = len(test_dataset) / total * 100
+        p_train = len(train_dataset) / total * 100 if total > 0 else 0
+        p_val = len(val_dataset) / total * 100 if total > 0 else 0
+        p_test = len(test_dataset) / total * 100 if total > 0 else 0
         
         print(f"Dataset split:")
         print(f"  Train: {len(train_dataset)} samples ({p_train:.1f}%)")
